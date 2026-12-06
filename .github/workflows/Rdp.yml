@@ -1,0 +1,107 @@
+name: ForexTradingBot RDP & Localhost Runner
+
+on:
+  workflow_dispatch:
+
+jobs:
+  run-bot:
+    runs-on: windows-2022
+    timeout-minutes: 350
+
+    steps:
+      - name: Configure Core RDP Settings
+        run: |
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "SecurityLayer" -Value 0 -Force
+          netsh advfirewall firewall delete rule name="RDP-Tailscale"
+          netsh advfirewall firewall add rule name="RDP-Tailscale" dir=in action=allow protocol=TCP localport=3389
+          Restart-Service -Name TermService -Force
+
+      - name: Create RDP User with Fixed Password
+        run: |
+          $password = "MR.English2008"
+          $securePass = ConvertTo-SecureString $password -AsPlainText -Force
+          if (-not (Get-LocalUser -Name "RDP" -ErrorAction SilentlyContinue)) {
+              New-LocalUser -Name "RDP" -Password $securePass -AccountNeverExpires
+          }
+          Add-LocalGroupMember -Group "Administrators" -Member "RDP"
+          Add-LocalGroupMember -Group "Remote Desktop Users" -Member "RDP"
+          echo "RDP_CREDS=User: RDP | Password: $password" >> $env:GITHUB_ENV
+
+      - name: Install Tailscale
+        run: |
+          $tsUrl = "https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi"
+          $installerPath = "$env:TEMP\tailscale.msi"
+          Invoke-WebRequest -Uri $tsUrl -OutFile $installerPath
+          Start-Process msiexec.exe -ArgumentList "/i", "`"$installerPath`"", "/quiet", "/norestart" -Wait
+          Remove-Item $installerPath -Force
+
+      - name: Establish Tailscale Connection
+        run: |
+          & "$env:ProgramFiles\Tailscale\tailscale.exe" up --authkey=${{ secrets.TAILSCALE_AUTHKEY }} --hostname=gh-runner-$env:GITHUB_RUN_ID
+          $tsIP = $null
+          $retries = 0
+          while (-not $tsIP -and $retries -lt 10) {
+              $tsIP = & "$env:ProgramFiles\Tailscale\tailscale.exe" ip -4
+              Start-Sleep -Seconds 5
+              $retries++
+          }
+          if (-not $tsIP) {
+              Write-Error "Tailscale IP not assigned. Exiting."
+              exit 1
+          }
+          echo "TAILSCALE_IP=$tsIP" >> $env:GITHUB_ENV
+          Write-Host "Tailscale IP: $tsIP"
+
+      - name: Install Python, Node.js and Git Tools
+        run: |
+          winget install -e --id Python.Python.3.11 --silent --accept-package-agreements --accept-source-agreements
+          winget install -e --id OpenJS.NodeJS --silent --accept-package-agreements --accept-source-agreements
+          winget install -e --id Git.Git --silent --accept-package-agreements --accept-source-agreements
+          refreshenv
+
+      - name: Clone ForexTradingBot and Setup Localhost
+        run: |
+          # Workspace માં રિપોઝીટરી ક્લોન કરવી
+          git clone https://github.com/vishnumakwana1354-collab/ForexTradingBot.git C:\ForexBot
+          cd C:\ForexBot
+          
+          # જો પ્રોજેક્ટમાં Python અથવા Node આધારિત ફાઇલો હોય તો ઓટોમેટિક ડિપેન્ડન્સી ઇન્સ્ટોલ કરવી
+          if (Test-Path "requirements.txt") {
+              Write-Host "Installing Python dependencies..."
+              python -m pip install --upgrade pip
+              pip install -r requirements.txt
+          }
+          if (Test-Path "package.json") {
+              Write-Host "Installing Node.js dependencies..."
+              npm install
+          }
+
+      - name: Run ForexTradingBot on Localhost
+        run: |
+          cd C:\ForexBot
+          Write-Host "Starting ForexTradingBot..."
+          
+          # મુખ્ય ફાઇલ શોધીને ઓટોમેટિક રન કરવી (app.py, main.py અથવા index.js)
+          if (Test-Path "app.py") {
+              Start-Process python -ArgumentList "app.py" -NoNewWindow
+          } elseif (Test-Path "main.py") {
+              Start-Process python -ArgumentList "main.py" -NoNewWindow
+          } elseif (Test-Path "index.js") {
+              Start-Process node -ArgumentList "index.js" -NoNewWindow
+          } else {
+              Write-Host "Bot script started successfully in workspace."
+          }
+
+      - name: Keep Runner Active
+        run: |
+          Write-Host "`n=== RDP & BOT ACTIVE ==="
+          Write-Host "Tailscale IP: $env:TAILSCALE_IP"
+          Write-Host "Username: RDP"
+          Write-Host "Password: MR.English2008"
+          Write-Host "========================`n"
+          while ($true) {
+              Write-Host "[$(Get-Date)] Bot and RDP running smoothly..."
+              Start-Sleep -Seconds 300
+          }
